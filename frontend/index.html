@@ -1,0 +1,954 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TeleNova AI — Customer Retention Copilot</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/cytoscape/3.28.1/cytoscape.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <style>
+    body { font-family: 'Inter', sans-serif; background-color: #090d16; color: #e2e8f0; }
+    .glass { background: rgba(15, 23, 42, 0.88); backdrop-filter: blur(12px); border: 1px solid rgba(148, 163, 184, 0.14); }
+    .scrollbar-thin::-webkit-scrollbar { width: 5px; height: 5px; }
+    .scrollbar-thin::-webkit-scrollbar-thumb { background: #334155; border-radius: 9999px; }
+
+    /* Messenger-style Typing Dots */
+    .typing-dot {
+      width: 7px; height: 7px; background: #38bdf8; border-radius: 50%;
+      animation: bounceDot 1.3s infinite ease-in-out both;
+    }
+    .typing-dot:nth-child(1) { animation-delay: -0.32s; }
+    .typing-dot:nth-child(2) { animation-delay: -0.16s; }
+    @keyframes bounceDot {
+      0%, 80%, 100% { transform: scale(0.5); opacity: 0.35; }
+      40% { transform: scale(1.15); opacity: 1; }
+    }
+
+    /* Clean, structured Markdown inside assistant chat */
+    .prose-chat h1, .prose-chat h2, .prose-chat h3 {
+      font-weight: 700; color: #38bdf8; font-size: 0.92rem;
+      margin-top: 0.95rem; margin-bottom: 0.4rem;
+    }
+    .prose-chat h1:first-child, .prose-chat h2:first-child, .prose-chat h3:first-child {
+      margin-top: 0;
+    }
+    .prose-chat ul, .prose-chat ol {
+      padding-left: 1.25rem; margin: 0.4rem 0;
+    }
+    .prose-chat ul { list-style-type: disc; }
+    .prose-chat ol { list-style-type: decimal; }
+    .prose-chat li { margin: 0.28rem 0; line-height: 1.55; }
+    .prose-chat strong { color: #7dd3fc; font-weight: 600; }
+    .prose-chat p { margin: 0.4rem 0; line-height: 1.6; }
+    .prose-chat em { color: #94a3b8; font-style: italic; }
+
+    /* Fullscreen Modal Overlay for Graph or Trace */
+    .panel-fullscreen {
+      position: fixed !important;
+      inset: 16px !important;
+      width: calc(100vw - 32px) !important;
+      height: calc(100vh - 32px) !important;
+      z-index: 50 !important;
+      border-radius: 16px !important;
+      box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.85) !important;
+      border: 1px solid rgba(56, 189, 248, 0.4) !important;
+    }
+
+    #cy {
+      width: 100%;
+      height: 100%;
+      cursor: grab;
+      touch-action: none;
+      user-select: none;
+    }
+    #cy:active { cursor: grabbing; }
+  </style>
+</head>
+<body class="h-screen flex overflow-hidden selection:bg-sky-500/35 selection:text-white">
+
+  <!-- LEFT SIDEBAR: NEW CHAT + PARAMETERS / HISTORY TABS -->
+  <aside id="leftSidebar" class="w-80 shrink-0 glass border-r border-slate-800/80 flex flex-col p-4 overflow-hidden transition-all duration-200">
+    <!-- Brand Header -->
+    <div class="flex items-center justify-between mb-3.5 shrink-0">
+      <div class="flex items-center gap-2.5">
+        <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-sky-500 to-indigo-600 flex items-center justify-center shadow-lg shadow-sky-500/20 shrink-0">
+          <i data-lucide="radio" class="w-5 h-5 text-white"></i>
+        </div>
+        <div>
+          <h1 class="font-bold text-white text-sm tracking-tight">TeleNova AI</h1>
+          <p class="text-[11px] text-slate-400">Retention Copilot v2.0</p>
+        </div>
+      </div>
+      <button onclick="toggleSidebar()" title="Collapse Sidebar"
+              class="p-1.5 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-slate-400 hover:text-white transition cursor-pointer">
+        <i data-lucide="panel-left-close" class="w-4 h-4"></i>
+      </button>
+    </div>
+
+    <!-- Always-visible + New Chat Button -->
+    <button onclick="createNewSession()"
+            class="w-full mb-3 py-2 px-3.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700/80 hover:border-sky-500/50 text-slate-100 font-medium text-xs transition flex items-center justify-between cursor-pointer shrink-0 shadow-sm">
+      <span class="flex items-center gap-2">
+        <i data-lucide="plus-circle" class="w-4 h-4 text-sky-400"></i>
+        New Chat
+      </span>
+      <span class="text-[10px] text-slate-500 bg-slate-800 px-1.5 py-0.5 rounded">Clean Session</span>
+    </button>
+
+    <!-- Tab Switcher: Parameters vs. Saved Chats -->
+    <div class="grid grid-cols-2 gap-1 bg-slate-950/90 p-1 rounded-xl border border-slate-800/80 mb-3.5 shrink-0">
+      <button id="tabBtnParams" onclick="switchSidebarTab('params')"
+              class="py-1.5 px-2.5 rounded-lg text-xs font-semibold bg-sky-500/15 text-sky-400 border border-sky-500/30 transition flex items-center justify-center gap-1.5 cursor-pointer">
+        <i data-lucide="sliders-horizontal" class="w-3.5 h-3.5"></i>
+        Parameters
+      </button>
+      <button id="tabBtnChats" onclick="switchSidebarTab('chats')"
+              class="py-1.5 px-2.5 rounded-lg text-xs font-medium text-slate-400 hover:text-slate-200 transition flex items-center justify-center gap-1.5 cursor-pointer">
+        <i data-lucide="messages-square" class="w-3.5 h-3.5"></i>
+        <span>Chats</span>
+        <span id="chatCountBadge" class="text-[10px] bg-slate-800 text-slate-300 px-1.5 py-0.2 rounded-full">0</span>
+      </button>
+    </div>
+
+    <!-- TAB 1: CUSTOMER PARAMETERS -->
+    <div id="tabPanelParams" class="flex-1 flex flex-col justify-between overflow-y-auto scrollbar-thin pr-0.5">
+      <div class="space-y-3 text-sm">
+        <div>
+          <div class="flex justify-between text-xs mb-1">
+            <span class="text-slate-300">Tenure (Months)</span>
+            <span id="tenureVal" class="font-semibold text-sky-400">3 mo</span>
+          </div>
+          <input id="pTenure" type="range" min="0" max="72" value="3"
+                 oninput="document.getElementById('tenureVal').textContent = this.value + ' mo'"
+                 class="w-full accent-sky-500 cursor-pointer" />
+        </div>
+
+        <div>
+          <div class="flex justify-between text-xs mb-1">
+            <span class="text-slate-300">Monthly Charges</span>
+            <span id="chargesVal" class="font-semibold text-emerald-400">$95</span>
+          </div>
+          <input id="pCharges" type="range" min="18" max="120" value="95"
+                 oninput="document.getElementById('chargesVal').textContent = '$' + this.value"
+                 class="w-full accent-emerald-500 cursor-pointer" />
+        </div>
+
+        <div>
+          <label class="block text-xs text-slate-300 mb-1">Contract Type</label>
+          <select id="pContract" class="w-full bg-slate-900/90 border border-slate-700/80 rounded-lg px-3 py-2 text-xs text-slate-200 focus:outline-none focus:border-sky-500">
+            <option value="Month-to-month" selected>Month-to-month</option>
+            <option value="One year">One year</option>
+            <option value="Two year">Two year</option>
+          </select>
+        </div>
+
+        <div>
+          <label class="block text-xs text-slate-300 mb-1">Internet Service</label>
+          <select id="pInternet" class="w-full bg-slate-900/90 border border-slate-700/80 rounded-lg px-3 py-2 text-xs text-slate-200 focus:outline-none focus:border-sky-500">
+            <option value="Fiber optic" selected>Fiber optic</option>
+            <option value="DSL">DSL</option>
+            <option value="No">No internet</option>
+          </select>
+        </div>
+
+        <div>
+          <label class="block text-xs text-slate-300 mb-1">Payment Method</label>
+          <select id="pPayment" class="w-full bg-slate-900/90 border border-slate-700/80 rounded-lg px-3 py-2 text-xs text-slate-200 focus:outline-none focus:border-sky-500">
+            <option value="Electronic check" selected>Electronic check</option>
+            <option value="Mailed check">Mailed check</option>
+            <option value="Bank transfer (automatic)">Bank transfer (automatic)</option>
+            <option value="Credit card (automatic)">Credit card (automatic)</option>
+          </select>
+        </div>
+
+        <div>
+          <label class="block text-xs text-slate-300 mb-1">Tech Support</label>
+          <select id="pTech" class="w-full bg-slate-900/90 border border-slate-700/80 rounded-lg px-3 py-2 text-xs text-slate-200 focus:outline-none focus:border-sky-500">
+            <option value="No" selected>No</option>
+            <option value="Yes">Yes</option>
+            <option value="No internet service">No internet service</option>
+          </select>
+        </div>
+
+        <div class="flex items-center justify-between pt-1">
+          <label class="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+            <input id="pSenior" type="checkbox" class="rounded accent-sky-500" />
+            Senior Citizen
+          </label>
+          <label class="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+            <input id="pPaperless" type="checkbox" checked class="rounded accent-sky-500" />
+            Paperless Billing
+          </label>
+        </div>
+
+        <div class="pt-2 space-y-2">
+          <button onclick="analyzeCustomer(false)"
+                  class="w-full py-2.5 px-4 rounded-xl bg-gradient-to-r from-sky-500 to-indigo-600 hover:from-sky-400 hover:to-indigo-500 text-white font-semibold text-xs shadow-lg shadow-sky-500/20 transition flex items-center justify-center gap-2 cursor-pointer">
+            <i data-lucide="sparkles" class="w-4 h-4"></i>
+            Analyze Customer Risk & Offers
+          </button>
+
+          <button onclick="analyzeCustomer(true)"
+                  class="w-full py-2 px-4 rounded-xl bg-slate-800/90 hover:bg-slate-700/90 border border-slate-700 text-slate-200 font-medium text-xs transition flex items-center justify-center gap-2 cursor-pointer">
+            <i data-lucide="git-compare" class="w-3.5 h-3.5 text-amber-400"></i>
+            Compare vs. 1-Year AutoPay
+          </button>
+        </div>
+      </div>
+
+      <div class="pt-3 mt-3 border-t border-slate-800">
+        <button onclick="sendMessage('Will this customer churn?')"
+                class="w-full py-2 px-3 rounded-lg bg-slate-900/80 hover:bg-slate-800 border border-slate-800 text-slate-400 hover:text-slate-200 text-xs transition flex items-center justify-center gap-1.5 cursor-pointer">
+          <i data-lucide="help-circle" class="w-3.5 h-3.5 text-rose-400"></i>
+          Test Missing Data (ask_user)
+        </button>
+      </div>
+    </div>
+
+    <!-- TAB 2: SAVED CHATS HISTORY -->
+    <div id="tabPanelChats" class="hidden flex-1 flex flex-col min-h-0">
+      <div class="flex items-center justify-between text-[11px] text-slate-400 mb-2 px-1 shrink-0">
+        <span>Saved Conversations</span>
+        <button onclick="clearAllHistory()" class="text-rose-400 hover:text-rose-300 cursor-pointer">Clear All</button>
+      </div>
+      <div id="historyList" class="flex-1 overflow-y-auto space-y-1.5 scrollbar-thin pr-0.5"></div>
+    </div>
+  </aside>
+
+  <!-- CENTER: CHAT & KPI HEADER -->
+  <main class="flex-1 flex flex-col min-w-0 bg-gradient-to-b from-slate-950 via-[#0b1120] to-slate-950">
+    <header class="min-h-[68px] border-b border-slate-800/80 px-5 py-2.5 flex items-center justify-between gap-3 glass">
+      <div class="flex items-center gap-4">
+        <button id="openSidebarBtn" onclick="toggleSidebar()" title="Expand Sidebar"
+                class="hidden p-2 rounded-lg bg-slate-800/90 hover:bg-slate-700 text-sky-400 transition cursor-pointer">
+          <i data-lucide="panel-left-open" class="w-4 h-4"></i>
+        </button>
+
+        <div class="whitespace-nowrap">
+          <span class="text-[10px] uppercase tracking-wider text-slate-400 block">Churn Probability</span>
+          <span id="kpiProb" class="text-sm font-bold text-slate-200">—</span>
+        </div>
+        <div class="h-7 w-px bg-slate-800"></div>
+        <div class="whitespace-nowrap">
+          <span class="text-[10px] uppercase tracking-wider text-slate-400 block mb-0.5">Risk Tier</span>
+          <span id="kpiRisk" class="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-slate-800 text-slate-300 inline-block">Awaiting</span>
+        </div>
+        <div class="h-7 w-px bg-slate-800"></div>
+        <div class="whitespace-nowrap">
+          <span class="text-[10px] uppercase tracking-wider text-slate-400 block">Matched Offers</span>
+          <span id="kpiOffers" class="text-sm font-bold text-amber-400">—</span>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-2">
+        <div class="hidden 2xl:flex items-center gap-2 text-xs text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-3 py-1.5 rounded-full whitespace-nowrap">
+          <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+          LangGraph + Neo4j + ChromaDB
+        </div>
+        <button id="openRightBtn" onclick="toggleRightPanel()" title="Expand Graph & Trace Panel"
+                class="hidden p-2 rounded-lg bg-slate-800/90 hover:bg-slate-700 text-amber-400 transition cursor-pointer">
+          <i data-lucide="panel-right-open" class="w-4 h-4"></i>
+        </button>
+      </div>
+    </header>
+
+    <div id="chatFeed" class="flex-1 overflow-y-auto p-6 space-y-5 scrollbar-thin"></div>
+
+    <div class="p-4 border-t border-slate-800/80 glass">
+      <form onsubmit="handleFormSubmit(event)" class="max-w-3xl mx-auto flex items-center gap-2.5">
+        <input id="chatInput" type="text" placeholder="Ask about churn, offers, or policies..."
+               class="flex-1 min-w-0 bg-slate-900/90 border border-slate-700/80 rounded-xl px-4 py-3 text-sm text-white placeholder-slate-400 focus:outline-none focus:border-sky-500 transition" />
+        <button type="submit" id="sendBtn"
+                class="shrink-0 px-5 py-3 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-sm transition flex items-center gap-2 cursor-pointer">
+          <span>Send</span>
+          <i data-lucide="send" class="w-4 h-4"></i>
+        </button>
+      </form>
+    </div>
+  </main>
+
+  <!-- RIGHT PANEL: LIVE INTERACTIVE NEO4J GRAPH & EXECUTION TRACE -->
+  <section id="rightPanel" class="w-[460px] shrink-0 bg-[#090d16] border-l border-slate-800/80 flex flex-col overflow-hidden transition-all duration-200">
+    <!-- Top Half: Interactive Neo4j Graph -->
+    <div id="graphCard" class="h-[54%] flex flex-col border-b border-slate-800/80 bg-[#090d16]">
+      <div class="px-4 py-2.5 border-b border-slate-800/60 flex items-center justify-between bg-slate-900/90 shrink-0">
+        <div class="flex items-center gap-2 text-xs font-semibold text-white">
+          <i data-lucide="share-2" class="w-4 h-4 text-amber-400"></i>
+          Live Neo4j Knowledge Graph
+        </div>
+        <div class="flex items-center gap-1.5">
+          <button onclick="zoomGraph(1.25)" title="Zoom In" class="p-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white cursor-pointer">
+            <i data-lucide="zoom-in" class="w-3.5 h-3.5"></i>
+          </button>
+          <button onclick="zoomGraph(0.8)" title="Zoom Out" class="p-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white cursor-pointer">
+            <i data-lucide="zoom-out" class="w-3.5 h-3.5"></i>
+          </button>
+          <button onclick="fitGraph()" title="Center & Fit Graph" class="px-2.5 py-1 text-[11px] font-medium rounded bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer">
+            Fit
+          </button>
+          <button onclick="toggleMaximize('graphCard', 'graphMaxIcon')" title="Maximize / Restore Graph"
+                  class="p-1.5 rounded bg-sky-500/20 hover:bg-sky-500/30 text-sky-400 border border-sky-500/30 cursor-pointer ml-1">
+            <i id="graphMaxIcon" data-lucide="maximize-2" class="w-3.5 h-3.5"></i>
+          </button>
+          <button onclick="toggleRightPanel()" title="Collapse Right Panel"
+                  class="p-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white cursor-pointer">
+            <i data-lucide="panel-right-close" class="w-3.5 h-3.5"></i>
+          </button>
+        </div>
+      </div>
+
+      <div class="flex-1 w-full min-h-0 bg-[#070b13]">
+        <div id="cy"></div>
+      </div>
+
+      <div class="px-4 py-2 bg-slate-950/90 border-t border-slate-800/60 flex items-center justify-around text-[11px] text-slate-400 shrink-0">
+        <span class="flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-amber-500"></span>Offer</span>
+        <span class="flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-rose-500"></span>Segment</span>
+        <span class="flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-sky-500"></span>Plan</span>
+        <span class="text-[10px] text-slate-500">(Drag to move • Scroll to zoom)</span>
+      </div>
+    </div>
+
+    <!-- Bottom Half: LangGraph Execution Trace -->
+    <div id="traceCard" class="flex-1 flex flex-col min-h-0 bg-[#090d16]">
+      <div class="px-4 py-2.5 border-b border-slate-800/60 flex items-center justify-between bg-slate-900/90 shrink-0">
+        <div class="flex items-center gap-2 text-xs font-semibold text-white">
+          <i data-lucide="activity" class="w-4 h-4 text-emerald-400"></i>
+          LangGraph Execution Trace
+        </div>
+        <div class="flex items-center gap-1.5">
+          <span id="traceCount" class="text-[11px] text-slate-400 mr-1">0 steps</span>
+          <button onclick="toggleMaximize('traceCard', 'traceMaxIcon')" title="Maximize / Restore Trace"
+                  class="p-1.5 rounded bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-400 border border-emerald-500/30 cursor-pointer">
+            <i id="traceMaxIcon" data-lucide="maximize-2" class="w-3.5 h-3.5"></i>
+          </button>
+        </div>
+      </div>
+
+      <div id="traceList" class="flex-1 overflow-y-auto p-3.5 space-y-2.5 scrollbar-thin"></div>
+    </div>
+  </section>
+
+  <script>
+    lucide.createIcons();
+    const API_URL = "http://127.0.0.1:8000";
+    const STORAGE_KEY = "telenova_chat_sessions_v1";
+
+    let sessions = {};
+    let currentSessionId = null;
+    let cy = null;
+    let lastGraphData = { nodes: [], edges: [] };
+
+    // ==================== SESSION & LOCALSTORAGE MANAGEMENT ====================
+    function loadSessionsFromStorage() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        sessions = raw ? JSON.parse(raw) : {};
+      } catch (e) {
+        sessions = {};
+      }
+    }
+
+    function saveSessionsToStorage() {
+      try {
+        const nonEmpty = {};
+        Object.keys(sessions).forEach(id => {
+          if (sessions[id].messages && sessions[id].messages.length > 0) {
+            nonEmpty[id] = sessions[id];
+          }
+        });
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(nonEmpty));
+      } catch (e) {
+        console.warn("Could not save to localStorage:", e);
+      }
+      renderHistoryList();
+    }
+
+    function generateTitleFromPrompt(promptText) {
+      const tenureMatch = promptText.match(/tenure is (\d+) months/i);
+      const internetMatch = promptText.match(/(Fiber optic|DSL|No) internet/i);
+      const contractMatch = promptText.match(/(Month-to-month|One year|Two year) contract/i);
+      if (tenureMatch && internetMatch) {
+        return `${internetMatch[1]} • ${tenureMatch[1]}mo (${contractMatch ? contractMatch[1] : ""})`.trim();
+      }
+      return promptText.length > 34 ? promptText.slice(0, 34) + "..." : promptText;
+    }
+
+    function createNewSession() {
+      if (currentSessionId && sessions[currentSessionId] && sessions[currentSessionId].messages.length === 0) {
+        loadSessionIntoUI(currentSessionId);
+        return;
+      }
+      const id = "session_" + Math.random().toString(36).substring(2, 10);
+      sessions[id] = {
+        id,
+        title: "New Conversation",
+        updatedAt: Date.now(),
+        messages: [],
+        traces: [],
+        graphData: { nodes: [], edges: [] },
+        kpis: { prob: "—", risk: "Awaiting", offers: "—" },
+      };
+      currentSessionId = id;
+      loadSessionIntoUI(id);
+    }
+
+    function loadSessionIntoUI(id) {
+      const s = sessions[id];
+      if (!s) return;
+      currentSessionId = id;
+
+      const feed = document.getElementById("chatFeed");
+      feed.innerHTML = "";
+      if (!s.messages || s.messages.length === 0) {
+        feed.innerHTML = `
+          <div class="max-w-3xl mx-auto glass rounded-2xl p-5 border border-slate-800/90 flex items-start gap-4">
+            <div class="w-9 h-9 rounded-xl bg-sky-500/15 border border-sky-500/30 flex items-center justify-center shrink-0 mt-0.5">
+              <i data-lucide="bot" class="w-5 h-5 text-sky-400"></i>
+            </div>
+            <div class="text-sm text-slate-300 leading-relaxed">
+              <p class="font-semibold text-white mb-1">Welcome to TeleNova Retention Copilot</p>
+              Configure a customer profile in the <span class="text-sky-400 font-medium">Parameters</span> tab and click <span class="text-sky-400 font-medium">Analyze Customer Risk & Offers</span>, or ask any retention policy question below.
+            </div>
+          </div>
+        `;
+        lucide.createIcons();
+      } else {
+        s.messages.forEach(m => {
+          if (m.role === "user") appendUserBubbleDOM(m.content);
+          else appendAssistantBubbleDOM(m.content);
+        });
+      }
+
+      document.getElementById("kpiProb").textContent = s.kpis?.prob || "—";
+      document.getElementById("kpiOffers").textContent = s.kpis?.offers || "—";
+      setRiskBadge(s.kpis?.risk || "Awaiting");
+
+      if (s.traces && s.traces.length > 0) {
+        renderTraces(s.traces, false);
+      } else {
+        document.getElementById("traceList").innerHTML = '<div class="text-xs text-slate-500 text-center py-8">Agent reasoning steps and tool JSON payloads will appear here in real time.</div>';
+        document.getElementById("traceCount").textContent = "0 steps";
+      }
+
+      initGraph(s.graphData || { nodes: [], edges: [] });
+      renderHistoryList();
+    }
+
+    function deleteSession(e, id) {
+      e.stopPropagation();
+      delete sessions[id];
+      const remainingIds = Object.keys(sessions).sort((a, b) => sessions[b].updatedAt - sessions[a].updatedAt);
+      if (remainingIds.length === 0) {
+        createNewSession();
+      } else {
+        saveSessionsToStorage();
+        if (currentSessionId === id) {
+          loadSessionIntoUI(remainingIds[0]);
+        }
+      }
+    }
+
+    function clearAllHistory() {
+      sessions = {};
+      createNewSession();
+    }
+
+    function renderHistoryList() {
+      const list = document.getElementById("historyList");
+      const ids = Object.keys(sessions)
+        .filter(id => sessions[id].messages && sessions[id].messages.length > 0)
+        .sort((a, b) => sessions[b].updatedAt - sessions[a].updatedAt);
+      document.getElementById("chatCountBadge").textContent = ids.length;
+      list.innerHTML = "";
+
+      ids.forEach(id => {
+        const s = sessions[id];
+        const isActive = id === currentSessionId;
+        const riskText = s.kpis?.risk && s.kpis.risk !== "Awaiting" ? s.kpis.risk : "";
+        const riskBadge = riskText.includes("High")
+          ? '<span class="text-[10px] px-1.5 py-0.2 rounded bg-rose-500/20 text-rose-400">High</span>'
+          : riskText.includes("Low")
+          ? '<span class="text-[10px] px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-400">Low</span>'
+          : riskText.includes("Medium")
+          ? '<span class="text-[10px] px-1.5 py-0.2 rounded bg-amber-500/20 text-amber-400">Med</span>'
+          : "";
+
+        const item = document.createElement("div");
+        item.onclick = () => loadSessionIntoUI(id);
+        item.className = `group px-3 py-2.5 rounded-xl border text-xs cursor-pointer transition flex items-center justify-between gap-2 ${
+          isActive
+            ? "bg-sky-500/15 border-sky-500/40 text-white"
+            : "bg-slate-900/60 hover:bg-slate-800/80 border-slate-800/80 text-slate-300"
+        }`;
+        item.innerHTML = `
+          <div class="min-w-0 flex-1">
+            <div class="font-medium truncate">${s.title}</div>
+            <div class="flex items-center gap-2 mt-1 text-[10px] text-slate-500">
+              <span>${s.messages.length} msgs</span>
+              ${riskBadge}
+            </div>
+          </div>
+          <button onclick="deleteSession(event, '${id}')" title="Delete chat"
+                  class="opacity-0 group-hover:opacity-100 p-1 rounded hover:bg-rose-500/20 text-slate-400 hover:text-rose-400 transition cursor-pointer">
+            <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
+          </button>
+        `;
+        list.appendChild(item);
+      });
+      lucide.createIcons();
+    }
+
+    // ==================== SIDEBAR TABS & PANEL CONTROLS ====================
+    function switchSidebarTab(tab) {
+      const pPanel = document.getElementById("tabPanelParams");
+      const cPanel = document.getElementById("tabPanelChats");
+      const pBtn = document.getElementById("tabBtnParams");
+      const cBtn = document.getElementById("tabBtnChats");
+
+      if (tab === "params") {
+        pPanel.classList.remove("hidden");
+        cPanel.classList.add("hidden");
+        pBtn.className = "py-1.5 px-2.5 rounded-lg text-xs font-semibold bg-sky-500/15 text-sky-400 border border-sky-500/30 transition flex items-center justify-center gap-1.5 cursor-pointer";
+        cBtn.className = "py-1.5 px-2.5 rounded-lg text-xs font-medium text-slate-400 hover:text-slate-200 transition flex items-center justify-center gap-1.5 cursor-pointer";
+      } else {
+        pPanel.classList.add("hidden");
+        cPanel.classList.remove("hidden");
+        cBtn.className = "py-1.5 px-2.5 rounded-lg text-xs font-semibold bg-sky-500/15 text-sky-400 border border-sky-500/30 transition flex items-center justify-center gap-1.5 cursor-pointer";
+        pBtn.className = "py-1.5 px-2.5 rounded-lg text-xs font-medium text-slate-400 hover:text-slate-200 transition flex items-center justify-center gap-1.5 cursor-pointer";
+        renderHistoryList();
+      }
+    }
+
+    function toggleSidebar() {
+      const sb = document.getElementById("leftSidebar");
+      const openBtn = document.getElementById("openSidebarBtn");
+      sb.classList.toggle("hidden");
+      openBtn.classList.toggle("hidden");
+      setTimeout(fitGraph, 120);
+    }
+
+    function toggleRightPanel() {
+      const rp = document.getElementById("rightPanel");
+      const openBtn = document.getElementById("openRightBtn");
+      rp.classList.toggle("hidden");
+      openBtn.classList.toggle("hidden");
+      setTimeout(fitGraph, 120);
+    }
+
+    function toggleMaximize(cardId, iconId) {
+      const card = document.getElementById(cardId);
+      const isFull = card.classList.toggle("panel-fullscreen");
+      const icon = document.getElementById(iconId);
+      icon.setAttribute("data-lucide", isFull ? "minimize-2" : "maximize-2");
+      lucide.createIcons();
+
+      if (cardId === "graphCard") {
+        requestAnimationFrame(() => {
+          setTimeout(() => {
+            if (cy) {
+              cy.resize();
+              if (lastGraphData.nodes.length > 0) {
+                cy.layout({ name: "breadthfirst", directed: true, padding: 45, spacingFactor: 1.45, animate: false }).run();
+              }
+              cy.fit(undefined, 45);
+              cy.center();
+            }
+          }, 60);
+        });
+      }
+    }
+
+    function zoomGraph(factor) {
+      if (!cy) return;
+      const newZoom = Math.min(Math.max(cy.zoom() * factor, 0.25), 3.0);
+      cy.zoom({
+        level: newZoom,
+        renderedPosition: { x: cy.width() / 2, y: cy.height() / 2 }
+      });
+    }
+
+    function fitGraph() {
+      if (!cy) return;
+      cy.resize();
+      if (cy.elements().length > 0) {
+        cy.fit(cy.elements(), 35);
+        cy.center();
+      } else {
+        cy.reset();
+      }
+    }
+
+    // ==================== NEO4J GRAPH RENDERER ====================
+    function initGraph(graphData) {
+      lastGraphData = graphData || { nodes: [], edges: [] };
+      const elements = [];
+      (lastGraphData.nodes || []).forEach(n => {
+        let type = "offer";
+        if (n.id.startsWith("seg_")) type = "segment";
+        else if (n.id.startsWith("plan_")) type = "plan";
+        elements.push({ data: { id: n.id, label: n.label.replace(/\n/g, " "), type } });
+      });
+      (lastGraphData.edges || []).forEach((e, idx) => {
+        elements.push({ data: { id: "e_" + idx, source: e.source, target: e.target, label: e.label } });
+      });
+
+      if (cy) {
+        cy.destroy();
+      }
+
+      const container = document.getElementById("cy");
+      cy = cytoscape({
+        container,
+        elements,
+        zoomingEnabled: true,
+        userZoomingEnabled: true,
+        panningEnabled: true,
+        userPanningEnabled: true,
+        boxSelectionEnabled: false,
+        autoungrabify: false,
+        minZoom: 0.25,
+        maxZoom: 3.5,
+        style: [
+          {
+            selector: "node",
+            style: {
+              "label": "data(label)",
+              "color": "#f8fafc",
+              "font-size": "11px",
+              "font-weight": "600",
+              "text-wrap": "wrap",
+              "text-max-width": "125px",
+              "text-valign": "center",
+              "text-halign": "center",
+              "width": "140px",
+              "height": "50px",
+              "shape": "round-rectangle",
+              "border-width": 2,
+              "cursor": "pointer"
+            }
+          },
+          {
+            selector: 'node[type="offer"]',
+            style: { "background-color": "#78350f", "border-color": "#f59e0b" }
+          },
+          {
+            selector: 'node[type="segment"]',
+            style: { "background-color": "#881337", "border-color": "#f43f5e" }
+          },
+          {
+            selector: 'node[type="plan"]',
+            style: { "background-color": "#0c4a6e", "border-color": "#38bdf8" }
+          },
+          {
+            selector: "edge",
+            style: {
+              "width": 2,
+              "line-color": "#475569",
+              "target-arrow-color": "#94a3b8",
+              "target-arrow-shape": "triangle",
+              "curve-style": "bezier",
+              "label": "data(label)",
+              "font-size": "9px",
+              "color": "#cbd5e1",
+              "text-rotation": "autorotate",
+              "text-background-color": "#070b13",
+              "text-background-opacity": 0.9,
+              "text-background-padding": "2px"
+            }
+          }
+        ],
+        layout: {
+          name: "breadthfirst",
+          directed: true,
+          padding: 30,
+          spacingFactor: 1.35,
+          animate: false
+        }
+      });
+
+      let isDraggingBg = false;
+      let lastX = 0;
+      let lastY = 0;
+
+      cy.on("mousedown touchstart", function (evt) {
+        if (evt.target === cy) {
+          isDraggingBg = true;
+          const orig = evt.originalEvent.touches ? evt.originalEvent.touches[0] : evt.originalEvent;
+          lastX = orig.clientX;
+          lastY = orig.clientY;
+        }
+      });
+
+      window.addEventListener("mousemove", function (e) {
+        if (!isDraggingBg || !cy) return;
+        const dx = e.clientX - lastX;
+        const dy = e.clientY - lastY;
+        lastX = e.clientX;
+        lastY = e.clientY;
+        cy.panBy({ x: dx, y: dy });
+      });
+
+      window.addEventListener("mouseup", function () {
+        isDraggingBg = false;
+      });
+
+      setTimeout(fitGraph, 50);
+    }
+
+    // ==================== CHAT & API STREAMING ====================
+    function analyzeCustomer(compareMode) {
+      const tenure = document.getElementById("pTenure").value;
+      const charges = document.getElementById("pCharges").value;
+      const contract = document.getElementById("pContract").value;
+      const internet = document.getElementById("pInternet").value;
+      const payment = document.getElementById("pPayment").value;
+      const tech = document.getElementById("pTech").value;
+      const senior = document.getElementById("pSenior").checked ? "Senior citizen" : "not senior";
+      const paperless = document.getElementById("pPaperless").checked ? "Yes" : "No";
+
+      let prompt = `Customer profile: tenure is ${tenure} months, ${contract} contract, ${internet} internet, ${payment} payment method, $${charges} monthly charges, ${senior}, TechSupport is ${tech}, PaperlessBilling is ${paperless}. Will this customer churn and what retention offers and policies apply?`;
+      if (compareMode) {
+        prompt += " Also compare this scenario against switching to a One year contract with automatic Bank transfer payment.";
+      }
+      sendMessage(prompt);
+    }
+
+    function handleFormSubmit(e) {
+      e.preventDefault();
+      const input = document.getElementById("chatInput");
+      const text = input.value.trim();
+      if (!text) return;
+      input.value = "";
+      sendMessage(text);
+    }
+
+    function appendUserBubbleDOM(text) {
+      const feed = document.getElementById("chatFeed");
+      const div = document.createElement("div");
+      div.className = "max-w-3xl mx-auto flex justify-end";
+      div.innerHTML = `
+        <div class="bg-slate-800/95 border border-sky-500/35 text-slate-100 rounded-2xl rounded-tr-sm px-4 py-3 text-sm max-w-[82%] shadow-md leading-relaxed selection:bg-sky-500/40 selection:text-white">
+          ${text.replace(/</g, "&lt;")}
+        </div>
+      `;
+      feed.appendChild(div);
+      feed.scrollTop = feed.scrollHeight;
+    }
+
+    function appendTypingBubble() {
+      const feed = document.getElementById("chatFeed");
+      const div = document.createElement("div");
+      div.id = "typingIndicator";
+      div.className = "max-w-3xl mx-auto flex items-start gap-3";
+      div.innerHTML = `
+        <div class="w-8 h-8 rounded-xl bg-sky-500/15 border border-sky-500/30 flex items-center justify-center shrink-0">
+          <i data-lucide="bot" class="w-4 h-4 text-sky-400"></i>
+        </div>
+        <div class="glass rounded-2xl rounded-tl-sm px-4 py-3 flex items-center gap-2">
+          <div class="typing-dot"></div>
+          <div class="typing-dot"></div>
+          <div class="typing-dot"></div>
+          <span id="typingStatus" class="text-xs text-slate-400 ml-1 empty:hidden"></span>
+        </div>
+      `;
+      feed.appendChild(div);
+      lucide.createIcons();
+      feed.scrollTop = feed.scrollHeight;
+    }
+
+    function updateTypingStatus(ev) {
+      const statusEl = document.getElementById("typingStatus");
+      if (!statusEl || !ev) return;
+
+      const labels = {
+        predict_churn: "Predicting churn risk...",
+        compare_scenarios: "Comparing scenarios...",
+        query_retention_graph: "Checking Neo4j offers...",
+        search_policies: "Checking policy docs...",
+      };
+
+      if (ev.tool_name && labels[ev.tool_name]) {
+        statusEl.textContent = labels[ev.tool_name];
+      } else if (ev.action === "final_answer") {
+        statusEl.textContent = "Writing response...";
+      }
+    }
+
+    function formatAssistantMarkdown(rawText) {
+      let text = (rawText || "No response returned.")
+        .replace(/\$\\ge\$/g, ">=")
+        .replace(/\$\\le\$/g, "<=")
+        .replace(/\\ge/g, ">=")
+        .replace(/\\le/g, "<=")
+        .replace(/\$([^0-9\s][^$]*)\$/g, "$1");
+
+      // Automatically bold numbered section headers like "1. Risk:" or "2. Recommended offers:"
+      text = text.replace(/^(\d+\.\s+[^:\n]+:)/gm, "**$1**");
+      return marked.parse(text);
+    }
+
+    function appendAssistantBubbleDOM(markdownText) {
+      const typing = document.getElementById("typingIndicator");
+      if (typing) typing.remove();
+
+      const feed = document.getElementById("chatFeed");
+      const div = document.createElement("div");
+      div.className = "max-w-3xl mx-auto flex items-start gap-3";
+      div.innerHTML = `
+        <div class="w-8 h-8 rounded-xl bg-sky-500/15 border border-sky-500/30 flex items-center justify-center shrink-0 mt-1">
+          <i data-lucide="bot" class="w-4 h-4 text-sky-400"></i>
+        </div>
+        <div class="glass rounded-2xl rounded-tl-sm px-5 py-4 text-sm text-slate-200 max-w-[88%] prose-chat shadow-lg">
+          ${formatAssistantMarkdown(markdownText)}
+        </div>
+      `;
+      feed.appendChild(div);
+      lucide.createIcons();
+      feed.scrollTop = feed.scrollHeight;
+    }
+
+    function setRiskBadge(riskLabel) {
+      const riskEl = document.getElementById("kpiRisk");
+      riskEl.textContent = riskLabel;
+      if (riskLabel.includes("High")) {
+        riskEl.className = "text-xs font-semibold px-2.5 py-0.5 rounded-full bg-rose-500/20 text-rose-400 border border-rose-500/30 inline-block";
+      } else if (riskLabel.includes("Medium")) {
+        riskEl.className = "text-xs font-semibold px-2.5 py-0.5 rounded-full bg-amber-500/20 text-amber-400 border border-amber-500/30 inline-block";
+      } else if (riskLabel.includes("Low")) {
+        riskEl.className = "text-xs font-semibold px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 inline-block";
+      } else {
+        riskEl.className = "text-xs font-semibold px-2.5 py-0.5 rounded-full bg-slate-800 text-slate-300 inline-block";
+      }
+    }
+
+    function renderTraces(traces, persistToSession = true) {
+      const list = document.getElementById("traceList");
+      document.getElementById("traceCount").textContent = `${traces.length} steps`;
+      list.innerHTML = "";
+      const s = sessions[currentSessionId];
+
+      traces.forEach(ev => {
+        if (ev.tool_name === "predict_churn" && ev.tool_output && ev.tool_output.data) {
+          const d = ev.tool_output.data;
+          const probStr = (d.churn_probability * 100).toFixed(1) + "%";
+          const riskStr = d.risk_level + " Risk";
+          document.getElementById("kpiProb").textContent = probStr;
+          setRiskBadge(riskStr);
+          if (persistToSession && s) {
+            s.kpis.prob = probStr;
+            s.kpis.risk = riskStr;
+          }
+        }
+        if (ev.tool_name === "query_retention_graph" && ev.tool_output && ev.tool_output.data) {
+          const offersStr = (ev.tool_output.data.count ?? 0) + " Offers";
+          document.getElementById("kpiOffers").textContent = offersStr;
+          if (persistToSession && s) {
+            s.kpis.offers = offersStr;
+          }
+        }
+
+        const badgeColor = ev.tool_name ? "text-sky-400 bg-sky-500/10 border-sky-500/20" : "text-emerald-400 bg-emerald-500/10 border-emerald-500/20";
+        const card = document.createElement("details");
+        card.className = "bg-slate-900/90 border border-slate-800 rounded-xl p-3 text-xs";
+        card.innerHTML = `
+          <summary class="cursor-pointer font-medium text-slate-200 flex items-center justify-between">
+            <span>Step ${ev.iteration}: ${ev.tool_name || ev.action}</span>
+            <span class="px-2 py-0.5 rounded border text-[10px] ${badgeColor}">${ev.action}</span>
+          </summary>
+          <p class="text-slate-400 mt-2 mb-2">${ev.reasoning || ""}</p>
+          ${ev.tool_output ? `<pre class="bg-slate-950 p-2.5 rounded-lg overflow-x-auto text-[11px] text-slate-300 border border-slate-800/80">${JSON.stringify(ev.tool_output, null, 2)}</pre>` : ""}
+        `;
+        list.appendChild(card);
+      });
+    }
+
+    async function sendMessage(promptText) {
+      const s = sessions[currentSessionId];
+      // Capture previous messages before appending the new user message
+      const previousHistory = s ? s.messages.map(m => ({ role: m.role, content: m.content })) : [];
+
+      if (s) {
+        if (s.messages.length === 0) {
+          s.title = generateTitleFromPrompt(promptText);
+        }
+        s.messages.push({ role: "user", content: promptText });
+        s.updatedAt = Date.now();
+        saveSessionsToStorage();
+      }
+
+      appendUserBubbleDOM(promptText);
+      appendTypingBubble();
+
+      const traces = [];
+      try {
+        const response = await fetch(`${API_URL}/chat/stream`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            message: promptText,
+            thread_id: currentSessionId,
+            history: previousHistory
+          })
+        });
+
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder("utf-8");
+        let buffer = "";
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+
+          const lines = buffer.split("\n");
+          buffer = lines.pop();
+
+          for (const line of lines) {
+            if (!line.startsWith("data: ")) continue;
+            const payload = JSON.parse(line.slice(6));
+            if (payload.type === "trace") {
+              traces.push(payload.event);
+              renderTraces(traces, true);
+              updateTypingStatus(payload.event);
+            } else if (payload.type === "final") {
+              appendAssistantBubbleDOM(payload.final_response);
+              if (s) {
+                s.messages.push({ role: "assistant", content: payload.final_response });
+                s.traces = traces;
+                if (payload.graph_data) {
+                  s.graphData = payload.graph_data;
+                }
+                s.updatedAt = Date.now();
+                saveSessionsToStorage();
+              }
+              if (payload.graph_data) {
+                initGraph(payload.graph_data);
+              }
+            }
+          }
+        }
+      } catch (err) {
+        const errMsg = `⚠️ **Connection Error:** Could not reach FastAPI backend at \`${API_URL}\`. Make sure \`uvicorn api.server:app --reload\` is running.`;
+        appendAssistantBubbleDOM(errMsg);
+        if (s) {
+          s.messages.push({ role: "assistant", content: errMsg });
+          saveSessionsToStorage();
+        }
+      }
+    }
+
+    // ==================== BOOTSTRAP ON LOAD ====================
+    loadSessionsFromStorage();
+    const existingIds = Object.keys(sessions).sort((a, b) => sessions[b].updatedAt - sessions[a].updatedAt);
+    if (existingIds.length > 0) {
+      loadSessionIntoUI(existingIds[0]);
+    } else {
+      createNewSession();
+    }
+  </script>
+</body>
+</html>

@@ -1,7 +1,9 @@
 import json
 from langchain_core.messages import SystemMessage, HumanMessage, ToolMessage
+from langchain_google_genai import ChatGoogleGenerativeAI
 from langgraph.graph import StateGraph, START, END
 
+from config import GEMINI_API_KEY
 from agent.state import AgentState
 from agent.prompts import SYSTEM_PROMPT
 from agent.tools import (
@@ -19,49 +21,91 @@ tools_map = {
     "search_policies": search_policies,
 }
 
-# Note: Initialize `llm` and `llm_with_tools = llm.bind_tools(list(tools_map.values()))` above
+_tool_list = list(tools_map.values())
+
+_models = [
+    "gemini-3.5-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3.7-flash",
+]
+
+_base_llms = [
+    ChatGoogleGenerativeAI(
+        model=m,
+        google_api_key=GEMINI_API_KEY,
+        temperature=0,
+        max_retries=0,
+        timeout=15,
+    )
+    for m in _models
+]
+
+llm = _base_llms[0].with_fallbacks(_base_llms[1:])
+llm_with_tools = _base_llms[0].bind_tools(_tool_list).with_fallbacks(
+    [m.bind_tools(_tool_list) for m in _base_llms[1:]]
+)
+
+
+def _extract_text(content) -> str:
+    if isinstance(content, list):
+        return "".join(
+            block.get("text", "") if isinstance(block, dict) else str(block)
+            for block in content
+        )
+    return str(content or "")
 
 
 # Node 1: Reasoning step (LLM decides whether to call tools or write a user-facing response)
+# Node 1: Reasoning step (LLM decides whether to call tools or write a user-facing response)
 def llm_node(state: AgentState):
-    # Combine system instructions with the full conversation history
+    print(f">>> [LLM_NODE] Iteration {state['iteration']} calling Gemini...", flush=True)
     messages_to_send = [SystemMessage(content=SYSTEM_PROMPT)] + state["messages"]
-
-    # Invoke LLM with bound tools; returns an AIMessage containing `tool_calls` and/or `content`
     response = llm_with_tools.invoke(messages_to_send)
+
+    # Guard against leaked internal reasoning when the model forgets to emit tool_calls
+    content_text = _extract_text(response.content)
+    leak_markers = (
+        "Wait, looking at",
+        "I can proceed directly",
+        "The provided customer profile is missing",
+        "Let me check the required fields",
+    )
+    if not getattr(response, "tool_calls", None) and any(m in content_text for m in leak_markers):
+        print("!!! [LLM_NODE] Detected leaked reasoning without tool call, retrying...", flush=True)
+        retry_messages = messages_to_send + [
+            HumanMessage(
+                content="Do not output internal reasoning or self-correction. Emit the required tool call immediately."
+            )
+        ]
+        response = llm_with_tools.invoke(retry_messages)
+
+    print(f"<<< [LLM_NODE] Done. Tool calls: {[tc['name'] for tc in (response.tool_calls or [])]}", flush=True)
     return {"messages": [response]}
 
 
 # Node 2: Tool execution step (runs requested tools and records results)
 def tool_node(state: AgentState):
-    # Get the latest AIMessage containing the tool call requests
     last_message = state["messages"][-1]
-
     tool_response_messages = []
     new_tool_results = []
 
-    # Loop over all requested tools (each tool_call holds `name`, `args`, and `id`)
     for tool_call in last_message.tool_calls:
         tool_name = tool_call["name"]
         tool_args = tool_call["args"]
         tool_call_id = tool_call["id"]
 
-        # Look up the matching function in tools_map and execute it with tool_args
+        print(f"    --> [TOOL_NODE] Running {tool_name}...", flush=True)
         tool_func = tools_map[tool_name]
         result_json = tool_func.invoke(tool_args)
+        print(f"    <-- [TOOL_NODE] Finished {tool_name}.", flush=True)
 
-        # Wrap the JSON string inside a ToolMessage object linked to tool_call_id
-        # so the LLM knows which request this response belongs to
         tool_msg = ToolMessage(
             content=json.dumps(result_json, ensure_ascii=False),
             tool_call_id=tool_call_id,
         )
         tool_response_messages.append(tool_msg)
-
-        # Keep the raw JSON dictionary in tool_results (appended automatically via operator.add)
         new_tool_results.append(result_json)
 
-    # Return updated messages, raw tool results, and increment iteration counter
     return {
         "messages": tool_response_messages,
         "tool_results": new_tool_results,
@@ -72,10 +116,9 @@ def tool_node(state: AgentState):
 # Node 3: Normal completion (reached when last_message.tool_calls is empty)
 def generation_node(state: AgentState):
     last_message = state["messages"][-1]
-    content = last_message.content
+    content = _extract_text(last_message.content)
 
-    # Check the LLM's explicit status prefix defined in the system prompt
-    if isinstance(content, str) and content.strip().startswith("NEEDS_INPUT:"):
+    if content.strip().startswith("NEEDS_INPUT:"):
         return {"status": "needs_input"}
 
     return {"status": "completed"}
@@ -83,7 +126,6 @@ def generation_node(state: AgentState):
 
 # Node 4: Safety fallback (reached when iteration >= 5 and the LLM still requests tools)
 def force_final_node(state: AgentState):
-    # Add a warning prompt instructing the LLM to answer using only existing data
     warning_msg = HumanMessage(
         content=(
             "You have reached the maximum limit of 5 tool iterations. "
@@ -92,8 +134,6 @@ def force_final_node(state: AgentState):
         )
     )
     messages_to_send = [SystemMessage(content=SYSTEM_PROMPT)] + state["messages"] + [warning_msg]
-
-    # Call the base LLM without tools to force a direct text answer
     final_response = llm.invoke(messages_to_send)
 
     return {
@@ -106,31 +146,25 @@ def force_final_node(state: AgentState):
 def should_continue(state: AgentState):
     last_message = state["messages"][-1]
 
-    # No tool calls requested -> LLM already wrote its response in `content`
     if not last_message.tool_calls:
         return "generation_node"
 
-    # Tool calls requested, but iteration limit (5) reached -> force a final answer
     if state["iteration"] >= 5:
         return "force_final_node"
 
-    # Otherwise -> proceed to execute the requested tools
     return "tool_node"
 
 
 # Build and compile the LangGraph state machine
 workflow = StateGraph(AgentState)
 
-# Register all four nodes
 workflow.add_node("llm_node", llm_node)
 workflow.add_node("tool_node", tool_node)
 workflow.add_node("generation_node", generation_node)
 workflow.add_node("force_final_node", force_final_node)
 
-# Entry point: always start at llm_node
 workflow.add_edge(START, "llm_node")
 
-# Conditional branching after llm_node using should_continue
 workflow.add_conditional_edges(
     "llm_node",
     should_continue,
@@ -141,12 +175,10 @@ workflow.add_conditional_edges(
     },
 )
 
-# Fixed one-way edges: tool_node loops back to llm_node; terminal nodes go to END
 workflow.add_edge("tool_node", "llm_node")
 workflow.add_edge("generation_node", END)
 workflow.add_edge("force_final_node", END)
 
-# Validate and compile the workflow into an executable graph
 agent_graph = workflow.compile()
 
 
@@ -164,8 +196,7 @@ def run_agent(user_input: str, chat_history: list = None):
 
     final_state = agent_graph.invoke(initial_state)
 
-    # Strip internal status prefixes (`NEEDS_INPUT:` / `FINAL:`) before returning to the user
-    raw_answer = final_state["messages"][-1].content
+    raw_answer = _extract_text(final_state["messages"][-1].content)
     clean_answer = (
         raw_answer.strip()
         .removeprefix("NEEDS_INPUT:")
@@ -182,7 +213,6 @@ def run_agent(user_input: str, chat_history: list = None):
 
 
 if __name__ == "__main__":
-    # Save a visual diagram of the compiled LangGraph workflow
     png_bytes = agent_graph.get_graph().draw_mermaid_png()
     with open("agent_graph.png", "wb") as f:
         f.write(png_bytes)

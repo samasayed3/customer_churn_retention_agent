@@ -192,6 +192,16 @@ name.
 missing.
 Keep it short. Skip a section if it is empty. For questions that are not a \
 customer case, answer directly without this structure.
+
+# Critical output rules
+- NEVER output internal thoughts, self-corrections, or chain-of-thought \
+reasoning (such as "Wait, looking at the user's input..." or "I can proceed \
+directly to calling...").
+- When calling a tool, emit ONLY the structured tool call with zero \
+explanatory text.
+- Only produce user-facing text when asking for missing/invalid fields (with \
+NEEDS_INPUT:) OR when presenting the final grounded report (with FINAL:) after \
+all required tools have executed.
 """
 
 
