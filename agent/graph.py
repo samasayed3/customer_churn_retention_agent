@@ -4,6 +4,7 @@ from langchain_google_genai import ChatGoogleGenerativeAI
 from langgraph.graph import StateGraph, START, END
 
 from config import GEMINI_API_KEY
+from agent.logger import log_event
 from agent.state import AgentState
 from agent.prompts import SYSTEM_PROMPT
 from agent.tools import (
@@ -83,11 +84,19 @@ def llm_node(state: AgentState):
     return {"messages": [response]}
 
 
+def _get_run_id(state: AgentState) -> str:
+    messages = state.get("messages") or []
+    first_id = getattr(messages[0], "id", None) if messages else None
+    return str(first_id or "default_run")
+
+
 # Node 2: Tool execution step (runs requested tools and records results)
 def tool_node(state: AgentState):
     last_message = state["messages"][-1]
     tool_response_messages = []
     new_tool_results = []
+    next_iter = state["iteration"] + 1
+    run_id = _get_run_id(state)
 
     for tool_call in last_message.tool_calls:
         tool_name = tool_call["name"]
@@ -99,6 +108,21 @@ def tool_node(state: AgentState):
         result_json = tool_func.invoke(tool_args)
         print(f"    <-- [TOOL_NODE] Finished {tool_name}.", flush=True)
 
+        err_msg = None
+        if isinstance(result_json, dict) and result_json.get("status") == "error":
+            err_obj = result_json.get("error") or {}
+            err_msg = err_obj.get("message") if isinstance(err_obj, dict) else str(err_obj)
+
+        log_event(
+            run_id=run_id,
+            iteration=next_iter,
+            action="call_tool",
+            tool_name=tool_name,
+            tool_input=tool_args,
+            tool_output=result_json if isinstance(result_json, dict) else {"raw": result_json},
+            error=err_msg,
+        )
+
         tool_msg = ToolMessage(
             content=json.dumps(result_json, ensure_ascii=False),
             tool_call_id=tool_call_id,
@@ -109,7 +133,7 @@ def tool_node(state: AgentState):
     return {
         "messages": tool_response_messages,
         "tool_results": new_tool_results,
-        "iteration": state["iteration"] + 1,
+        "iteration": next_iter,
     }
 
 
@@ -117,8 +141,16 @@ def tool_node(state: AgentState):
 def generation_node(state: AgentState):
     last_message = state["messages"][-1]
     content = _extract_text(last_message.content)
+    is_needs_input = content.strip().startswith("NEEDS_INPUT:")
 
-    if content.strip().startswith("NEEDS_INPUT:"):
+    log_event(
+        run_id=_get_run_id(state),
+        iteration=max(1, state["iteration"]),
+        action="ask_user" if is_needs_input else "final_answer",
+        response=content,
+    )
+
+    if is_needs_input:
         return {"status": "needs_input"}
 
     return {"status": "completed"}
@@ -135,6 +167,14 @@ def force_final_node(state: AgentState):
     )
     messages_to_send = [SystemMessage(content=SYSTEM_PROMPT)] + state["messages"] + [warning_msg]
     final_response = llm.invoke(messages_to_send)
+
+    log_event(
+        run_id=_get_run_id(state),
+        iteration=state["iteration"],
+        action="final_answer",
+        reasoning="max_iterations_reached",
+        response=_extract_text(final_response.content),
+    )
 
     return {
         "messages": [final_response],
