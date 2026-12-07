@@ -9,7 +9,7 @@ DEFAULT_LOG_FILE = LOGS_DIR / "agent_runs.jsonl"
 
 
 def log_event(
-    *,
+    *, # programmer should pass the arguments as parameter + value not the value itself .
     run_id: str,
     iteration: int,
     action: str,
