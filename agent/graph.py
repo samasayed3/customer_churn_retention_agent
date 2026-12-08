@@ -28,6 +28,7 @@ _models = [
     "gemini-3.5-flash",
     "gemini-3.5-flash-lite",
     "gemini-3.7-flash",
+    "gemini-2.5-flash",
 ]
 
 _base_llms = [
@@ -35,8 +36,8 @@ _base_llms = [
         model=m,
         google_api_key=GEMINI_API_KEY,
         temperature=0,
-        max_retries=0,
-        timeout=15,
+        max_retries=2,
+        timeout=60,
     )
     for m in _models
 ]
